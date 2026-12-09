@@ -4,129 +4,139 @@ using LibreHardwareMonitor.Hardware;
 
 namespace MicroMonitor;
 
+/// <summary>
+/// Lettura dei sensori con LibreHardwareMonitor.
+/// I sensori vengono cercati una volta sola e poi riletti direttamente;
+/// la scheda madre (lenta da interrogare) viene aperta solo se la CPU non espone la propria temperatura.
+/// </summary>
 public static class HardwareMonitor
 {
-    private static Computer? _computer;
+    private static readonly string[] CpuTempNames =
+    [
+        "Core (Tctl/Tdie)", "CPU (Tctl/Tdie)", "Tctl", "Tdie", "CPU Package", "Package",
+        "Core Max", "CPU Core", "Core Average", "CPU Die", "CPU"
+    ];
+
     private static readonly object _lock = new();
+    private static Computer? _computer;
+    private static IHardware? _cpu, _gpu, _mobo;
+    private static ISensor? _cpuLoad, _cpuTemp, _gpuLoad, _gpuTemp;
+    private static int _readsSinceDiscovery;
+    private static bool _moboTried;
 
-    public static void Initialize()
+    private static void Initialize()
     {
-        lock (_lock)
+        if (_computer != null) return;
+
+        _computer = new Computer
         {
-            if (_computer != null) return;
+            IsCpuEnabled = true,
+            IsGpuEnabled = true,
+            IsMemoryEnabled = false,
+            IsMotherboardEnabled = false, // attivata solo se serve
+            IsControllerEnabled = false,
+            IsNetworkEnabled = false,
+            IsStorageEnabled = false,
+            IsPsuEnabled = false,
+            IsBatteryEnabled = false,
+        };
+        _computer.Open();
+        FindHardware();
+    }
 
-            _computer = new Computer
-            {
-                IsCpuEnabled = true,
-                IsGpuEnabled = true,
-                IsMemoryEnabled = false,
-                IsMotherboardEnabled = true,
-                IsControllerEnabled = false,
-                IsNetworkEnabled = false,
-                IsStorageEnabled = false,
-                IsPsuEnabled = false
-            };
-
-            _computer.Open();
-        }
+    private static void FindHardware()
+    {
+        _cpu = _computer!.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Cpu);
+        _gpu = _computer.Hardware.FirstOrDefault(h => h.HardwareType.ToString().StartsWith("Gpu", StringComparison.OrdinalIgnoreCase));
+        _mobo = _computer.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Motherboard);
+        _cpuLoad = _cpuTemp = _gpuLoad = _gpuTemp = null;
     }
 
     public static (float? CpuLoad, float? CpuTemp, float? GpuLoad, float? GpuTemp) Read()
     {
-        Initialize();
-
         lock (_lock)
         {
-            if (_computer == null) return (null, null, null, null);
+            Initialize();
 
-            IHardware? cpu = _computer.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Cpu);
-            IHardware? gpu = _computer.Hardware.FirstOrDefault(h => h.HardwareType.ToString().StartsWith("Gpu", StringComparison.OrdinalIgnoreCase));
-            IHardware? mobo = _computer.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Motherboard);
-
-            cpu?.Update();
-            gpu?.Update();
-            mobo?.Update();
-
-            if (mobo != null)
+            _cpu?.Update();
+            _gpu?.Update();
+            if (_mobo != null)
             {
-                foreach (var sub in mobo.SubHardware)
-                {
-                    sub.Update();
-                }
+                foreach (var sub in _mobo.SubHardware) sub.Update();
             }
 
-            float? cpuLoad = GetSensor(cpu, SensorType.Load, "CPU Total", "Total");
-            float? cpuTemp = FindCpuTemperature(cpu, mobo);
+            // Ricerca dei sensori: al primo giro, e ogni tanto finché ne manca qualcuno.
+            bool missing = _cpuLoad == null || _cpuTemp == null || _gpuLoad == null || _gpuTemp == null;
+            if (missing && (_readsSinceDiscovery++ % 15 == 0)) Discover();
 
-            float? gpuLoad = GetSensor(gpu, SensorType.Load, "GPU Core", "Core", "D3D 3D");
-            float? gpuTemp = GetSensor(gpu, SensorType.Temperature, "GPU Core", "Core", "Hot Spot");
-            if (gpuTemp <= 0f) gpuTemp = null;
+            float? cpuLoad = _cpuLoad?.Value;
+            float? cpuTemp = Positive(_cpuTemp);
+            float? gpuLoad = _gpuLoad?.Value;
+            float? gpuTemp = Positive(_gpuTemp);
 
             return (cpuLoad, cpuTemp, gpuLoad, gpuTemp);
         }
     }
 
-    private static float? FindCpuTemperature(IHardware? cpu, IHardware? mobo)
+    private static void Discover()
     {
-        string[] priorityNames =
-        [
-            "Core (Tctl/Tdie)",
-            "CPU (Tctl/Tdie)",
-            "Tctl",
-            "Tdie",
-            "CPU Package",
-            "Package",
-            "Core Max",
-            "CPU Core",
-            "Core Average",
-            "CPU Die",
-            "CPU"
-        ];
+        _cpuLoad ??= Pick(_cpu, SensorType.Load, "CPU Total", "Total");
+        _gpuLoad ??= Pick(_gpu, SensorType.Load, "GPU Core", "Core", "D3D 3D");
+        _gpuTemp ??= Pick(_gpu, SensorType.Temperature, "GPU Core", "Core", "Hot Spot");
+        _cpuTemp ??= PickTemp(_cpu);
 
-        if (cpu != null)
+        if (_cpuTemp == null && _mobo != null)
         {
-            var cpuSensors = cpu.Sensors.Where(s => s.SensorType == SensorType.Temperature && s.Value.HasValue && s.Value > 0).ToArray();
-            foreach (var name in priorityNames)
+            foreach (var sub in _mobo.SubHardware)
             {
-                var match = cpuSensors.FirstOrDefault(s => s.Name.Contains(name, StringComparison.OrdinalIgnoreCase));
-                if (match?.Value is float val && val > 0) return val;
+                _cpuTemp = PickTemp(sub);
+                if (_cpuTemp != null) break;
             }
-
-            var anyCpuTemp = cpuSensors.FirstOrDefault();
-            if (anyCpuTemp?.Value is float anyVal && anyVal > 0) return anyVal;
         }
 
-        if (mobo != null)
+        // La CPU non dà la temperatura: proviamo (una volta) con il chip della scheda madre.
+        if (_cpuTemp == null && !_moboTried && _computer != null)
         {
-            foreach (var sub in mobo.SubHardware)
+            _moboTried = true;
+            _computer.IsMotherboardEnabled = true;
+            _mobo = _computer.Hardware.FirstOrDefault(h => h.HardwareType == HardwareType.Motherboard);
+            if (_mobo != null)
             {
-                var moboSensors = sub.Sensors.Where(s => s.SensorType == SensorType.Temperature && s.Value.HasValue && s.Value > 0).ToArray();
-                foreach (var name in priorityNames)
+                foreach (var sub in _mobo.SubHardware)
                 {
-                    var match = moboSensors.FirstOrDefault(s => s.Name.Contains(name, StringComparison.OrdinalIgnoreCase));
-                    if (match?.Value is float val && val > 0) return val;
+                    sub.Update();
+                    _cpuTemp = PickTemp(sub);
+                    if (_cpuTemp != null) break;
                 }
             }
         }
-
-        return null;
     }
 
-    private static float? GetSensor(IHardware? hardware, SensorType type, params string[] preferredNames)
+    private static ISensor? Pick(IHardware? hw, SensorType type, params string[] names)
     {
-        if (hardware == null) return null;
-
-        var sensors = hardware.Sensors.Where(s => s.SensorType == type && s.Value.HasValue).ToArray();
-
-        foreach (string preferred in preferredNames)
+        if (hw == null) return null;
+        var sensors = hw.Sensors.Where(s => s.SensorType == type).ToArray();
+        foreach (string name in names)
         {
-            var match = sensors.FirstOrDefault(s => s.Name.Contains(preferred, StringComparison.OrdinalIgnoreCase));
-            if (match?.Value is float val && val > 0) return val;
+            var match = sensors.FirstOrDefault(s => s.Name.Contains(name, StringComparison.OrdinalIgnoreCase));
+            if (match != null) return match;
         }
-
-        var fallback = sensors.FirstOrDefault(s => s.Value > 0);
-        return fallback?.Value;
+        return sensors.FirstOrDefault(s => s.Value > 0);
     }
+
+    private static ISensor? PickTemp(IHardware? hw)
+    {
+        if (hw == null) return null;
+        var sensors = hw.Sensors.Where(s => s.SensorType == SensorType.Temperature && s.Value > 0).ToArray();
+        foreach (string name in CpuTempNames)
+        {
+            var match = sensors.FirstOrDefault(s => s.Name.Contains(name, StringComparison.OrdinalIgnoreCase));
+            if (match != null) return match;
+        }
+        return sensors.FirstOrDefault();
+    }
+
+    private static float? Positive(ISensor? s) => s?.Value is float v && v > 0 ? v : null;
 
     public static void Shutdown()
     {
@@ -134,6 +144,8 @@ public static class HardwareMonitor
         {
             _computer?.Close();
             _computer = null;
+            _cpu = _gpu = _mobo = null;
+            _cpuLoad = _cpuTemp = _gpuLoad = _gpuTemp = null;
         }
     }
 }

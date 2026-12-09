@@ -1,4 +1,4 @@
-<p align="center">
+﻿<p align="center">
   <img src="docs/media/banner.svg" width="100%" alt="MicroMonitor: CPU, GPU, RAM e temperature nella barra delle applicazioni di Windows">
 </p>
 
@@ -47,7 +47,7 @@ schtasks /create /tn "MicroMonitor" /tr "C:\MicroMonitor\MicroMonitor.exe" /sc o
 
 Così parte a ogni accesso, già con i permessi del passo 4. Per avviarlo subito senza riavviare: `schtasks /run /tn "MicroMonitor"`.
 
-**6. Per chiuderlo** fai clic destro sulle scritte del widget e scegli **Esci**.
+**6. Per chiuderlo** fai clic destro sulle scritte del widget, oppure sull'icona di MicroMonitor in **Mostra icone nascoste** (la freccia `^` vicino all'orologio), e scegli **Esci**.
 
 Fatto: da qui in poi non devi più toccarlo.
 
@@ -75,7 +75,23 @@ I sensori arrivano da [LibreHardwareMonitor](https://github.com/LibreHardwareMon
   <img src="docs/media/autohide.gif" width="92%" alt="La barra a scomparsa automatica sale e scende e il widget la segue">
 </p>
 
-Se la barra è a scomparsa automatica, MicroMonitor sale e scende con lei, fotogramma per fotogramma, e sparisce quando lei sparisce. Sta sempre sopra le altre finestre, ma non ruba mai il focus e non compare tra i programmi aperti.
+Il widget vive *dentro* la barra delle applicazioni: se la barra è a scomparsa automatica sale e scende insieme a lei nello stesso fotogramma, compare anche quando premi il tasto Windows o apri Start, e sparisce con lei nei giochi a schermo intero. Non ruba mai il focus e non compare tra i programmi aperti.
+
+Mentre la barra è nascosta i sensori non vengono letti: appena ricompare i numeri si aggiornano subito.
+
+<br>
+
+## Icona nell'area di notifica
+
+In **Mostra icone nascoste** (la freccia `^` vicino all'orologio) trovi l'icona di MicroMonitor:
+
+| Azione | Cosa fa |
+|---|---|
+| passa sopra col mouse | CPU, GPU e RAM in un riquadro |
+| clic sinistro | mostra o nasconde il widget nella barra |
+| clic destro | menu: *Mostra pannello*, *Temperatura CPU*, *Temperatura GPU*, *Esci* |
+
+Le scelte del menu vengono salvate in `settings.json`.
 
 <br>
 
@@ -91,7 +107,8 @@ Al primo avvio MicroMonitor crea questo file:
 {
   "RefreshIntervalMs": 2000,
   "ShowCpuTemperature": true,
-  "ShowGpuTemperature": true
+  "ShowGpuTemperature": true,
+  "ShowPanel": true
 }
 ```
 
@@ -100,8 +117,9 @@ Al primo avvio MicroMonitor crea questo file:
 | `RefreshIntervalMs` | ogni quanto si aggiornano i numeri, in millisecondi (da 500 a 10000) |
 | `ShowCpuTemperature` | `false` nasconde la temperatura della CPU |
 | `ShowGpuTemperature` | `false` nasconde la temperatura della GPU |
+| `ShowPanel` | `false` nasconde il widget (resta l'icona nell'area di notifica) |
 
-Salva il file e riavvia il widget per applicare le modifiche.
+Le temperature e il pannello si cambiano anche dal menu dell'icona, senza riavviare. Per `RefreshIntervalMs` salva il file e riavvia il widget.
 
 <br>
 
@@ -122,7 +140,7 @@ Salva il file e riavvia il widget per applicare le modifiche.
 <details>
 <summary><b>Windows dice che l'app potrebbe essere pericolosa. È normale?</b></summary>
 <br>
-Sì. SmartScreen avvisa per i programmi senza una firma digitale a pagamento. Clicca <b>Ulteriori informazioni › Esegui comunque</b>. Il codice è tutto in questo repository, sono meno di 600 righe.
+Sì. SmartScreen avvisa per i programmi senza una firma digitale a pagamento. Clicca <b>Ulteriori informazioni › Esegui comunque</b>. Il codice è tutto in questo repository, sono meno di 900 righe.
 </details>
 
 <details>
@@ -140,7 +158,7 @@ Controlla che la barra sia visibile: con la scomparsa automatica il widget compa
 <details>
 <summary><b>Pesa sul PC?</b></summary>
 <br>
-Poco: legge i sensori ogni 2 secondi e ridisegna due righe di testo. Se vuoi ancora meno, alza <code>RefreshIntervalMs</code> nelle impostazioni.
+Pochissimo: circa 11 MB di memoria privata. I sensori si leggono ogni 2 secondi su un thread a bassa priorità, solo quando la barra è visibile, e la finestra si ridisegna solo se i numeri cambiano. Se vuoi ancora meno, alza <code>RefreshIntervalMs</code> nelle impostazioni.
 </details>
 
 <details>
@@ -152,19 +170,20 @@ Il widget sta sulla barra del monitor principale.
 <details>
 <summary><b>Come lo tolgo del tutto?</b></summary>
 <br>
-Fai clic destro sul widget › <b>Esci</b>. Se hai creato l'avvio automatico, da PowerShell come amministratore: <code>schtasks /delete /tn "MicroMonitor" /f</code>. Poi cancella la cartella <code>C:\MicroMonitor</code> e, se vuoi, <code>%LOCALAPPDATA%\MicroMonitor</code>.
+Fai clic destro sul widget o sull'icona nell'area di notifica › <b>Esci</b>. Se hai creato l'avvio automatico, da PowerShell come amministratore: <code>schtasks /delete /tn "MicroMonitor" /f</code>. Poi cancella la cartella <code>C:\MicroMonitor</code> e, se vuoi, <code>%LOCALAPPDATA%\MicroMonitor</code>.
 </details>
 
 <br>
 
 ## Per chi sviluppa
 
-È un'app WinForms in C# per .NET 8. Il widget è una finestra senza bordi con lo sfondo trasparente, agganciata alla barra con `SetWinEventHook`; i sensori arrivano da `LibreHardwareMonitorLib`.
+È un'app WinForms in C# per .NET 8. Il widget è una finestra figlia di `Shell_TrayWnd` con lo sfondo trasparente (color key), quindi si muove con la barra senza inseguirla; `SetWinEventHook` serve solo a sapere quando la barra ricompare. I sensori arrivano da `LibreHardwareMonitorLib` e si leggono su un thread separato.
 
 | File | Cosa fa |
 |---|---|
 | `Program.cs` | avvio, una sola copia alla volta |
-| `WidgetForm.cs` | la finestra, la posizione sulla barra e il disegno delle due righe |
+| `TrayApp.cs` | icona nell'area di notifica, menu, thread dei sensori, aggancio alla barra |
+| `WidgetForm.cs` | la finestra dentro la barra, la sua posizione e il disegno delle due righe |
 | `HardwareMonitor.cs` | CPU e GPU: uso e temperature |
 | `MemoryMonitor.cs` | RAM occupata e totale |
 | `SettingsManager.cs` | `settings.json` in `%LOCALAPPDATA%\MicroMonitor` |
