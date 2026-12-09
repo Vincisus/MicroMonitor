@@ -41,14 +41,4 @@ public static class MemoryMonitor
         totalGb = status.TotalPhys / gb;
         usedGb = (status.TotalPhys - status.AvailablePhys) / gb;
     }
-
-    public static int GetUsedPercent()
-    {
-        var status = new MEMORYSTATUSEX
-        {
-            Length = (uint)Marshal.SizeOf<MEMORYSTATUSEX>()
-        };
-
-        return GlobalMemoryStatusEx(ref status) ? (int)status.MemoryLoad : 0;
-    }
 }

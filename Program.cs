@@ -25,7 +25,7 @@ internal static class Program
 
         try
         {
-            Application.Run(new TaskbarWidget());
+            Application.Run(new TrayApp());
         }
         finally
         {
